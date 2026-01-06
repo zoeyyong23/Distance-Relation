@@ -3,22 +3,31 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.patches import Ellipse
-from plotter import plot_mag_angle_graph, plot_angle_graph, plot_B_field_graph
+from scipy.interpolate import RegularGridInterpolator
+from get_avgs import get_angle_per_cell
 
 
-dfx = pd.read_csv("B_demag_X_00000.csv")
-dfy = pd.read_csv("B_demag_Y_00000.csv")
-dfmag = pd.read_csv("B_demag000000 - B_demag_Magnitude_Matrix.csv")
-
-
-def edge_coord(r_a, r_b, theta, center_x, center_y):
-    edge_x = center_x + r_a*np.cos(rad)
-    edge_y = center_y - r_b*np.sin(rad)
-
+def edge_coord(r_a, r_b, rad, center_x, center_y):
+    """
+    Returns (x,y) coordinates of intersection of ray and point on edge of ellipse 
+    
+    :param r_a: semi-major axis
+    :param r_b: semi-minor axis
+    :param rad: angle in radians
+    :param center_x: x coordinate of center of ellipse
+    :param center_y: y coordinate of center of ellipse
+    """
+    denom = np.sqrt((np.cos(rad)**2)/(r_a**2) +
+                    (np.sin(rad)**2)/(r_b**2))
+    t = 1.0 / denom
+    edge_x = center_x + t * np.cos(rad)
+    edge_y = center_y - t * np.sin(rad)
     return edge_x, edge_y
 
+
 def get_B_angle_per_cell(
-        B_df,
+        B_dfx,
+        B_dfy,
         theta,
         cellsize,
         max_length,
@@ -26,66 +35,91 @@ def get_B_angle_per_cell(
         r_b,
         center_x=200,
         center_y=200,
-        window_width=400,
-        window_height=400
+        offset=20,
+        num_samples=400 # adjust to higher number for smoother plotting
     ):
 
-    # Convert to NumPy
-    B = B_df.values
-    H, W = B.shape
+    """
+    Returns numpy arrays for radial distance (from cell to center), magnitudes of B-field, angles in radians, and heatmap
+    
+    :param B_dfx: B_x dataframe
+    :param B_dfy: B_y dataframe
+    :param theta: angle in degrees
+    :param cellsize: cellsize in nm
+    :param max_length: max number of cells to step out to
+    :param r_a: semi-major axis of ellipse
+    :param r_b: semi-minor axis of ellipse
+    :param center_x: x coord of center
+    :param center_y: y coord of center
+    :param offset: first radial distance to start plotting
+    :param num_samples: # samples
+    """
 
-    rad = np.radians(theta)
-
-   
+    # Convert df to values
+    Bx_vals = B_dfx.values
+    By_vals = B_dfy.values
+    # Height and width of entire simulation window
+    H, W = Bx_vals.shape
+# __________________________________
     # get unique pair x and Y
     # make sure the code also works for other quadrants, ints
     # make heatmap visualization of which cells are highlighted for angles
-
     # run LLG simulation example on mm3 run several frames, get several colored time plots of field
+# __________________________________
 
-    dx = np.cos(rad)
-    dy = -np.sin(rad)
-    steps = max_length
+    # Bilinear interpolator setup for continuous map of field
+    x_coords = np.arange(W)
+    y_coords = np.arange(H)
+    interp_Bx = RegularGridInterpolator((y_coords, x_coords), Bx_vals, method='linear', fill_value=0)
+    interp_By = RegularGridInterpolator((y_coords, x_coords), By_vals, method='linear', fill_value=0)
+
+    # define path
+    rad = np.radians(theta)
     edge_x, edge_y = edge_coord(r_a, r_b, rad, center_x, center_y)
-    start_x = edge_x + 20*np.cos(rad)
-    start_y = edge_y - 20*np.sin(rad)
+
+    # offset 20 units from edge
+    start_x = edge_x + offset*np.cos(rad)
+    start_y = edge_y - offset*np.sin(rad)
+
+    # generate path and sample num_samples points along line segment
+    distances = np.linspace(0, max_length, num_samples)
 
     r_list = []
     B_list = []
-    # start_x = int(np.round(200 + c_to_edge_dist_20*np.cos(rad)))
-    # start_y = int(np.round(200 + c_to_edge_dist_20*-np.sin(rad)))
-    x = start_x
-    y = start_y
-    heatmap = np.zeros_like(B, dtype=float)
-    prev_row = None
-    prev_col = None
-    for step in range(steps):
-        row = int(round(y))
-        col = int(round(x))
+    angle_list = []
+    heatmap = np.zeros_like(Bx_vals, dtype=float)
 
-        if row < 0 or row >= H or col < 0 or col >= W:
+    # curr_x is the column and curr_y is the row
+    for dist in distances:
+        curr_x = start_x + dist * np.cos(rad)
+        curr_y = start_y - dist * np.sin(rad)
+
+        if 0 <= curr_x < W-1 and 0 <= curr_y < H-1:
+            # interpolate B field at this point
+            Bval_x = interp_Bx([curr_y, curr_x])[0]
+            Bval_y = interp_By([curr_y, curr_x])[0]
+
+            Bmag = np.sqrt(Bval_x**2 + Bval_y**2)
+            angle = np.arctan2(Bval_y, Bval_x)
+
+            r_list.append(dist*cellsize)
+            B_list.append(Bmag)
+            angle_list.append(angle)
+
+            heatmap[int(round(curr_y)), int(round(curr_x))] = dist
+
+        else:
             break
 
-        if (row, col) != (prev_row, prev_col):
-            # dist to center
-
-            r = np.sqrt(((col - edge_x) * cellsize)**2 + ((row - edge_y) * cellsize)**2)
-            B_list.append(B[row, col])
-            print(row, col)
-            r_list.append(r)
-
-            heatmap[row, col] = 1
-
-            prev_row = row
-            prev_col = col
-
-        x += dx
-        y += dy
+    return np.array(r_list), np.array(B_list), np.array(angle_list), heatmap
 
 
 
+dfx = pd.read_csv("B_demag_X_00000.csv")
+dfy = pd.read_csv("B_demag_Y_00000.csv")
+dfmag = pd.read_csv("B_demag000000 - B_demag_Magnitude_Matrix.csv")
 
-    return r_list, B_list, heatmap
+
 
 # Change angle here ___________________________________
 theta = 60
@@ -93,13 +127,14 @@ center_x = 200
 center_y = 200
 r_a = 30
 r_b = 30
+offset = 20
 rad = np.radians(theta)
 
 
 # Change data frame here_______________________________
-r_list, B_list, heatmap = get_B_angle_per_cell(dfmag, theta, 1, 60, 30, 30)
-fig, ax = plt.subplots(1,2)
-fig.subplots_adjust(wspace=0.4)
+r_list, B_list, angle_list, heatmap = get_B_angle_per_cell(dfx, dfy, theta, cellsize=1, max_length=60, r_a=r_a, r_b=r_b, center_x=center_x, center_y=center_y)
+r_plot = r_list + offset
+fig, ax = plt.subplots(1,3, figsize=(15,5))
 ellipse = Ellipse(
     (center_x, center_y),
     width=2*r_a,
@@ -119,7 +154,15 @@ fig.colorbar(im, ax=ax[0], label='Path')
 
 ax[1].set_xlabel("Distance to Edge (nm)")
 ax[1].set_ylabel("B Demag Field (Oe)")
-ax[1].plot(r_list, np.array(B_list)*10**4)
+ax[1].plot(r_plot, np.array(B_list)*10**4)
+
+# Plot angles
+# np.unwrap for preventing graph from jumping between +180 and -180
+angles_deg = np.rad2deg(np.unwrap(angle_list))
+ax[2].set_xlabel("Distance to Edge (nm)")
+ax[2].set_ylabel("Angle (deg)")
+ax[2].plot(r_plot, angles_deg)
+
 
 plt.tight_layout()
 plt.show()
